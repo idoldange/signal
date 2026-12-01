@@ -113,6 +113,9 @@ export const autoTransposeOf = (song: Song): number => {
 export const isVocalTrack = (track: Track): boolean =>
   vocalTrackFlags.has(track) || hasLyricNotes(track)
 
+// Lyric of a note newly added to an Arona vocal track (also the voice sample used for the note preview).
+export const DEFAULT_VOCAL_LYRIC = "ああ"
+
 export const getVocalTrackIds = (song: Song): Set<TrackId> =>
   new Set(song.tracks.filter(isVocalTrack).map((t) => t.id))
 

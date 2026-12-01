@@ -1,5 +1,10 @@
 import { noteOffMidiEvent, noteOnMidiEvent } from "@signal-app/core"
-import { useCallback } from "react"
+import { useCallback, useEffect } from "react"
+import {
+  playVocalPreview,
+  stopVocalPreview,
+  warmVocalPreview,
+} from "../arona/vocalPreview"
 import { usePianoRoll } from "../features/piano-roll/hooks/usePianoRoll"
 import { usePlayer } from "./usePlayer"
 import { useStores } from "./useStores"
@@ -64,9 +69,22 @@ export function usePreviewNote() {
     addPreviewingNoteNumbers,
     removePreviewingNoteNumbers,
   } = usePianoRoll()
-  const { channel } = useTrack(selectedTrackId)
+  const { channel, isVocalTrack } = useTrack(selectedTrackId)
+  const { songStore } = useStores()
+
+  // Arona vocal track: fetch the voice sample ahead of time so adding a note sounds immediately
+  useEffect(() => {
+    if (!isVocalTrack) {
+      return
+    }
+    const track = songStore.song.getTrack(selectedTrackId)
+    if (track !== undefined) {
+      warmVocalPreview(songStore.song, track)
+    }
+  }, [isVocalTrack, songStore, selectedTrackId])
 
   const previewNoteOff = useCallback(() => {
+    stopVocalPreview()
     if (channel === undefined || playingNoteRef.current === null) {
       return
     }
@@ -93,7 +111,16 @@ export function usePreviewNote() {
       previewNoteOff()
 
       // start the new note
-      startNote({ noteNumber, velocity: 100, channel })
+      // Arona vocal track: play the generated voice instead of the piano
+      const vocalTrack = isVocalTrack
+        ? songStore.song.getTrack(selectedTrackId)
+        : undefined
+      if (
+        vocalTrack === undefined ||
+        !playVocalPreview(songStore.song, vocalTrack, noteNumber)
+      ) {
+        startNote({ noteNumber, velocity: 100, channel })
+      }
       addPreviewingNoteNumbers(noteNumber)
 
       // schedule stop if duration is specified
@@ -109,7 +136,15 @@ export function usePreviewNote() {
         playingNoteRef.current = { noteNumber }
       }
     },
-    [channel, startNote, addPreviewingNoteNumbers, previewNoteOff],
+    [
+      channel,
+      startNote,
+      addPreviewingNoteNumbers,
+      previewNoteOff,
+      isVocalTrack,
+      songStore,
+      selectedTrackId,
+    ],
   )
 
   return { previewNoteOn, previewNoteOff }

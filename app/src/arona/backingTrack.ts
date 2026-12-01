@@ -12,12 +12,25 @@ const PLAY_LATENCY_SEC = 0.05
 export const effectiveGain = (track: Pick<BackingTrack, "volume" | "muted">) =>
   track.muted ? 0 : track.volume
 
+// A piece of an audio track on the timeline (seconds): it plays `duration` seconds of the
+// file starting at `offset`, placed at project time `start`.
+export interface AudioClip {
+  id: number
+  start: number
+  offset: number
+  duration: number
+}
+
+export const MIN_CLIP_SEC = 0.05
+export const clipEnd = (clip: AudioClip) => clip.start + clip.duration
+
 export interface BackingTrack {
   // identity of the picked file (name, size, last modified): the same file is not added twice
   key: string
   id: number
   name: string
   buffer: AudioBuffer
+  clips: AudioClip[]
   // the file as it was picked, kept so Save can send / store it with the project
   file: File
   // 0..1, applied on top of the shared output gain
@@ -28,18 +41,19 @@ export interface BackingTrack {
 }
 
 // WAV/audio files imported from the computer. Signal projects are MIDI-only, so audio tracks
-// live here as an overlay: they start at project time 0, follow play/pause/seek, and are mixed
-// into the exported WAV. Nothing is uploaded to the bot.
+// live here as an overlay: their clips can be moved, cut and trimmed in the Arrange view, they
+// follow play/pause/seek, and are mixed into the exported WAV. Nothing is uploaded to the bot.
 export class BackingTrackService {
   private ctx: AudioContext | null = null
   private gain: GainNode | null = null
   private tracks: BackingTrack[] = []
   private sources = new Map<number, AudioBufferSourceNode>()
-  // One gain per playing track, so volume/mute follow the slider while it plays.
+  // One gain / panner per playing clip, so volume/mute follow the slider while it plays.
   private trackGains = new Map<number, GainNode>()
   private trackPanners = new Map<number, StereoPannerNode>()
   private anchor: { sec: number; ctxTime: number } | null = null
   private nextId = 1
+  private nextClipId = 1
   private listeners = new Set<() => void>()
   private lastDriftCheck = 0
 
@@ -96,6 +110,9 @@ export class BackingTrackService {
       id: this.nextId++,
       name: file.name,
       buffer,
+      clips: [
+        { id: this.nextClipId++, start: 0, offset: 0, duration: buffer.duration },
+      ],
       key,
       file,
       volume: 1,
@@ -132,19 +149,127 @@ export class BackingTrackService {
     }
     const next = { ...track, ...patch }
     this.tracks = this.tracks.map((t) => (t.id === id ? next : t))
-    const gain = this.trackGains.get(id)
-    if (gain !== undefined) {
-      gain.gain.value = effectiveGain(next)
-    }
-    const panner = this.trackPanners.get(id)
-    if (panner !== undefined) {
-      panner.pan.value = next.pan
+    for (const clip of next.clips) {
+      const gain = this.trackGains.get(clip.id)
+      if (gain !== undefined) {
+        gain.gain.value = effectiveGain(next)
+      }
+      const panner = this.trackPanners.get(clip.id)
+      if (panner !== undefined) {
+        panner.pan.value = next.pan
+      }
     }
     this.emit()
   }
 
+  // ---- clip editing (Arrange view). Moves / trims only update the model while dragging;
+  // call `refreshPlayback` when the gesture ends so a running playback picks them up.
+  private updateClips(
+    trackId: number,
+    fn: (clips: AudioClip[], track: BackingTrack) => AudioClip[],
+  ) {
+    const track = this.tracks.find((t) => t.id === trackId)
+    if (track === undefined) {
+      return
+    }
+    const clips = fn(track.clips, track)
+    this.tracks = this.tracks.map((t) =>
+      t.id === trackId ? { ...t, clips } : t,
+    )
+    this.emit()
+  }
+
+  private patchClip(
+    trackId: number,
+    clipId: number,
+    fn: (clip: AudioClip, track: BackingTrack) => AudioClip,
+  ) {
+    this.updateClips(trackId, (clips, track) =>
+      clips.map((c) => (c.id === clipId ? fn(c, track) : c)),
+    )
+  }
+
+  moveClip = (trackId: number, clipId: number, start: number) => {
+    this.patchClip(trackId, clipId, (c) => ({
+      ...c,
+      start: Math.max(0, Number.isFinite(start) ? start : c.start),
+    }))
+  }
+
+  // Drag the left edge (`start`) or the right edge (`end`) of a clip to `sec` on the timeline.
+  trimClip = (
+    trackId: number,
+    clipId: number,
+    edge: "start" | "end",
+    sec: number,
+  ) => {
+    if (!Number.isFinite(sec)) {
+      return
+    }
+    this.patchClip(trackId, clipId, (c, track) => {
+      if (edge === "start") {
+        const end = clipEnd(c)
+        // cannot go before the start of the file, before 0s, or past the end
+        const lo = Math.max(0, c.start - c.offset)
+        const next = Math.min(Math.max(sec, lo), end - MIN_CLIP_SEC)
+        return {
+          ...c,
+          start: next,
+          offset: c.offset + (next - c.start),
+          duration: end - next,
+        }
+      }
+      const maxDuration = track.buffer.duration - c.offset
+      const duration = Math.min(
+        Math.max(sec - c.start, MIN_CLIP_SEC),
+        maxDuration,
+      )
+      return { ...c, duration }
+    })
+  }
+
+  splitClip = (trackId: number, clipId: number, atSec: number) => {
+    const track = this.tracks.find((t) => t.id === trackId)
+    const clip = track?.clips.find((c) => c.id === clipId)
+    if (
+      track === undefined ||
+      clip === undefined ||
+      atSec < clip.start + MIN_CLIP_SEC ||
+      atSec > clipEnd(clip) - MIN_CLIP_SEC
+    ) {
+      return null
+    }
+    const right: AudioClip = {
+      id: this.nextClipId++,
+      start: atSec,
+      offset: clip.offset + (atSec - clip.start),
+      duration: clipEnd(clip) - atSec,
+    }
+    this.updateClips(trackId, (clips) =>
+      clips.flatMap((c) =>
+        c.id === clipId ? [{ ...c, duration: atSec - c.start }, right] : [c],
+      ),
+    )
+    this.refreshPlayback()
+    return right.id
+  }
+
+  removeClip = (trackId: number, clipId: number) => {
+    this.stopSource(clipId)
+    this.updateClips(trackId, (clips) => clips.filter((c) => c.id !== clipId))
+    this.refreshPlayback()
+  }
+
+  refreshPlayback = () => {
+    if (this.player.isPlaying) {
+      this.resync(this.currentSec())
+    }
+  }
+
   remove = (id: number) => {
-    this.stopSource(id)
+    for (const clip of this.tracks.find((t) => t.id === id)?.clips ?? []) {
+      this.stopSource(clip.id)
+    }
     this.tracks = this.tracks.filter((track) => track.id !== id)
     this.emit()
   }
@@ -230,41 +355,44 @@ export class BackingTrackService {
       return
     }
     const now = this.ctx.currentTime
-    const when = this.anchor.ctxTime - this.anchor.sec + PLAY_LATENCY_SEC
-    const source = this.ctx.createBufferSource()
-    source.buffer = track.buffer
-    const trackGain = this.ctx.createGain()
-    trackGain.gain.value = effectiveGain(track)
-    const panner = this.ctx.createStereoPanner()
-    panner.pan.value = track.pan
-    source.connect(trackGain)
-    trackGain.connect(panner)
-    panner.connect(this.gain)
-    if (when >= now) {
-      source.start(when)
-    } else {
-      const offset = now - when
-      if (offset >= track.buffer.duration) {
+    const base = this.anchor.ctxTime - this.anchor.sec + PLAY_LATENCY_SEC
+    for (const clip of track.clips) {
+      let startAt = base + clip.start
+      let offset = clip.offset
+      let duration = clip.duration
+      if (startAt < now) {
+        const elapsed = now - startAt
+        if (elapsed >= clip.duration) {
+          continue
+        }
+        startAt = now
+        offset += elapsed
+        duration -= elapsed
+      }
+      const source = this.ctx.createBufferSource()
+      source.buffer = track.buffer
+      const trackGain = this.ctx.createGain()
+      trackGain.gain.value = effectiveGain(track)
+      const panner = this.ctx.createStereoPanner()
+      panner.pan.value = track.pan
+      source.connect(trackGain)
+      trackGain.connect(panner)
+      panner.connect(this.gain)
+      source.start(startAt, offset, duration)
+      source.onended = () => {
+        if (this.sources.get(clip.id) === source) {
+          this.sources.delete(clip.id)
+          this.trackGains.delete(clip.id)
+          this.trackPanners.delete(clip.id)
+        }
         source.disconnect()
         trackGain.disconnect()
         panner.disconnect()
-        return
       }
-      source.start(now, offset)
+      this.sources.set(clip.id, source)
+      this.trackGains.set(clip.id, trackGain)
+      this.trackPanners.set(clip.id, panner)
     }
-    source.onended = () => {
-      if (this.sources.get(track.id) === source) {
-        this.sources.delete(track.id)
-        this.trackGains.delete(track.id)
-        this.trackPanners.delete(track.id)
-      }
-      source.disconnect()
-      trackGain.disconnect()
-      panner.disconnect()
-    }
-    this.sources.set(track.id, source)
-    this.trackGains.set(track.id, trackGain)
-    this.trackPanners.set(track.id, panner)
   }
 
   private stopSource(id: number) {

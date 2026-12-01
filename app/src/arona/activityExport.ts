@@ -3,7 +3,7 @@ import { renderAudio } from "@signal-app/player"
 import { encodeWAV } from "../features/export/lib/encodeAudio"
 import { TrackMute } from "../trackMute/TrackMute"
 import { activityJson } from "./activityApi"
-import { type BackingTrack, effectiveGain } from "./backingTrack"
+import { type BackingTrack, clipEnd, effectiveGain } from "./backingTrack"
 import { songToUstx } from "./songToUstx"
 import {
   createTrackChain,
@@ -66,7 +66,7 @@ const mixVocals = async (
   return await offline.startRendering()
 }
 
-// Imported WAV files start at project time 0.
+// Imported audio is placed as clips (start / offset / duration) on the timeline.
 const mixBacking = async (
   audio: AudioBuffer,
   tracks: readonly BackingTrack[],
@@ -76,7 +76,10 @@ const mixBacking = async (
   }
   const sampleRate = audio.sampleRate
   const end =
-    Math.max(audio.duration, ...tracks.map((t) => t.buffer.duration)) + 0.5
+    Math.max(
+      audio.duration,
+      ...tracks.flatMap((t) => t.clips.map((c) => clipEnd(c))),
+    ) + 0.5
   const offline = new OfflineAudioContext(
     2,
     Math.ceil(end * sampleRate),
@@ -90,16 +93,18 @@ const mixBacking = async (
     if (track.muted) {
       continue
     }
-    const source = offline.createBufferSource()
-    source.buffer = track.buffer
     const gain = offline.createGain()
     gain.gain.value = effectiveGain(track)
     const panner = offline.createStereoPanner()
     panner.pan.value = track.pan
-    source.connect(gain)
     gain.connect(panner)
     panner.connect(offline.destination)
-    source.start(0)
+    for (const clip of track.clips) {
+      const source = offline.createBufferSource()
+      source.buffer = track.buffer
+      source.connect(gain)
+      source.start(clip.start, clip.offset, clip.duration)
+    }
   }
   return await offline.startRendering()
 }

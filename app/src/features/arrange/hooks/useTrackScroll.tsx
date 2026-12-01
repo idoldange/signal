@@ -2,10 +2,16 @@ import { atom, type SetStateAction, useAtomValue, useSetAtom } from "jotai"
 import type { Store } from "jotai/vanilla/store"
 import { createScope } from "jotai-scope"
 import { clamp } from "lodash"
-import { createContext, useContext, useEffect } from "react"
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useSyncExternalStore,
+} from "react"
 import { Layout } from "../../../Constants"
 import { BAR_WIDTH } from "../../../components/inputs/ScrollBar"
 import { TrackTransform } from "../entities/TrackTransform"
+import { useStores } from "../../../hooks/useStores"
 import { useArrangeTrackCount } from "./useArrangeTrackCount"
 
 const DEFAULT_TRACK_HEIGHT = 64
@@ -35,7 +41,13 @@ export function TrackScrollProvider({
   scope: Store
   children: React.ReactNode
 }) {
-  const trackCount = useArrangeTrackCount()
+  const midiTrackCount = useArrangeTrackCount()
+  const { backingTracks } = useStores()
+  // audio tracks (imported files) are shown as extra rows under the MIDI tracks
+  const audioTrackCount = useSyncExternalStore(backingTracks.subscribe, () =>
+    backingTracks.getSnapshot().length,
+  )
+  const trackCount = midiTrackCount + audioTrackCount
   const setTrackCount = useSetAtom(trackCountAtom, { store: scope })
 
   // keep trackCountAtom updated

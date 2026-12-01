@@ -1,5 +1,6 @@
 import { NoteNumber } from "@signal-app/core"
 import { useCallback } from "react"
+import { DEFAULT_VOCAL_LYRIC } from "../../../arona/vocalTrack"
 import type { MouseDownHandler } from "../../../gesture/MouseGesture"
 import { useHistory } from "../../../hooks/useHistory"
 import { useQuantizer } from "../../../hooks/useQuantizer"
@@ -14,7 +15,7 @@ export const useCreateNoteGesture = (): MouseDownHandler => {
   const { selectedTrackId, newNoteVelocity, lastNoteDuration } = usePianoRoll()
   const { transform, getLocal } = useNoteCoordTransform()
   const { quantizeRound, quantizeFloor, quantizeUnit } = useQuantizer()
-  const { channel, isRhythmTrack } = useTrack(selectedTrackId)
+  const { channel, isRhythmTrack, isVocalTrack } = useTrack(selectedTrackId)
   const pianoRollEditor = usePianoRollEditor()
   const { timebase } = useSong()
   const { pushHistory } = useHistory()
@@ -48,6 +49,8 @@ export const useCreateNoteGesture = (): MouseDownHandler => {
         tick: quantizedTick,
         velocity: newNoteVelocity,
         duration,
+        // Arona vocal track: a new note sings the default "ああ" until its lyric is edited
+        ...(isVocalTrack ? { lyric: DEFAULT_VOCAL_LYRIC } : {}),
       })
 
       if (note === undefined) {
@@ -61,6 +64,7 @@ export const useCreateNoteGesture = (): MouseDownHandler => {
       getLocal,
       channel,
       isRhythmTrack,
+      isVocalTrack,
       quantizeRound,
       quantizeFloor,
       quantizeUnit,

@@ -16,6 +16,10 @@ import { useContextMenu } from "../../../hooks/useContextMenu"
 import { useRouter } from "../../../hooks/useRouter"
 import { useSong } from "../../../hooks/useSong"
 import { useTickScroll } from "../../../hooks/useTickScroll"
+import {
+  AudioClipLayer,
+  AudioTrackHeaders,
+} from "../../../arona/AudioClipLayer"
 import { Ruler } from "../../ruler"
 import { TrackName } from "../../track-list/components/TrackName"
 import { useArrangeNoteTransform } from "../hooks/useArrangeNoteTransform"
@@ -205,6 +209,7 @@ export const ArrangeView: FC = () => {
               <TrackName trackId={t.id} />
             </TrackHeader>
           ))}
+          <AudioTrackHeaders Header={TrackHeader} height={trackHeight} />
         </div>
         <LeftBottomSpace style={{ height: BAR_WIDTH }} />
       </HeaderList>
@@ -242,6 +247,7 @@ export const ArrangeView: FC = () => {
             width={containerWidth}
             onContextMenu={onContextMenu}
           />
+          <AudioClipLayer firstRow={tracks.length} />
         </div>
         <div
           style={{
